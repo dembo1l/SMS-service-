@@ -1,0 +1,6 @@
+{
+  "address": "127.0.0.1:8080",
+  "max_text_chars": 480,
+  "max_body_bytes": 4096,
+  "http_timeout": "5s"
+}

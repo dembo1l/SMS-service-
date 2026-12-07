@@ -1,0 +1,203 @@
+openapi: 3.0.3
+info:
+  title: Микросервис разбора SMS
+  version: 1.0.0
+  description: |
+    Контракт целевой учебной версии. Сервис подготавливает подсказку оператору.
+    Карту и банковское действие подтверждает оператор.
+servers:
+  - url: http://127.0.0.1:8080
+    description: Локальный учебный запуск
+paths:
+  /parse:
+    description: |
+      Для методов, отличных от POST, маршрут возвращает HTTP 405,
+      Allow: POST и JSON {"error":"method_not_allowed"}.
+    post:
+      operationId: parseSms
+      summary: Разобрать одну SMS
+      requestBody:
+        required: true
+        description: Тело запроса в UTF-8. Максимальный размер всего JSON-тела составляет 4096 байт.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ParseRequest'
+            examples:
+              block:
+                summary: Однозначный запрос на блокировку
+                value:
+                  text: 'Заблокируйте карту 1234, потерял'
+              ambiguous:
+                summary: В сообщении две карты
+                value:
+                  text: 'Заблокируйте карту 1234 и карту 4321'
+      responses:
+        '200':
+          description: SMS принята и разобрана. При сомнении требуется ручной разбор.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ParsedResult'
+                  - $ref: '#/components/schemas/ManualReviewResult'
+              examples:
+                parsed:
+                  value:
+                    operation: block
+                    card_last4: '1234'
+                    status: parsed
+                manualReview:
+                  value:
+                    operation: block
+                    status: manual_review
+        '400':
+          description: Неверный JSON, UTF-8, тип поля или длина текста после обрезки.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                additionalProperties: false
+                properties:
+                  error:
+                    type: string
+                    enum: [invalid_request, invalid_text]
+              examples:
+                invalidRequest:
+                  value:
+                    error: invalid_request
+                invalidText:
+                  value:
+                    error: invalid_text
+        '413':
+          description: Тело запроса больше 4096 байт.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                additionalProperties: false
+                properties:
+                  error:
+                    type: string
+                    enum: [body_too_large]
+              example:
+                error: body_too_large
+        '500':
+          description: Внутренний сбой, например ошибка адаптера разбора.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                additionalProperties: false
+                properties:
+                  error:
+                    type: string
+                    enum: [internal_error]
+              example:
+                error: internal_error
+  /metrics:
+    get:
+      operationId: getMetrics
+      summary: Получить технические метрики
+      description: Доступен мониторингу во внутренней сети. Содержит счётчики запросов к /parse с момента запуска.
+      responses:
+        '200':
+          description: Число запросов, ручных проверок и ошибочных ответов.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [requests_total, manual_review_total, errors_total]
+                additionalProperties: false
+                properties:
+                  requests_total:
+                    type: integer
+                    minimum: 0
+                  manual_review_total:
+                    type: integer
+                    minimum: 0
+                  errors_total:
+                    description: Число ответов с кодами 4xx или 5xx.
+                    type: integer
+                    minimum: 0
+              example:
+                requests_total: 3
+                manual_review_total: 1
+                errors_total: 1
+components:
+  headers:
+    NoStore:
+      description: Ответ с результатом или ошибкой разбора не кэшируется.
+      schema:
+        type: string
+        enum: [no-store]
+  schemas:
+    ParseRequest:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: |
+            Одно русскоязычное SMS. После удаления пробельных символов по краям
+            контроллер проверяет, что в тексте от 1 до 480 символов.
+            maxLength относится к исходному значению поля, а лимит 4096 байт
+            проверяется отдельно для всего HTTP-тела.
+          x-after-trim:
+            minLength: 1
+            maxLength: 480
+          example: Заблокируйте карту 1234, потерял
+    LastFourDigits:
+      type: string
+      minLength: 4
+      maxLength: 4
+      pattern: '^[0-9]{4}$'
+      example: '0007'
+    ParsedResult:
+      type: object
+      required: [operation, card_last4, status]
+      additionalProperties: false
+      properties:
+        operation:
+          type: string
+          enum: [block, unblock]
+        card_last4:
+          $ref: '#/components/schemas/LastFourDigits'
+        phone_last4:
+          $ref: '#/components/schemas/LastFourDigits'
+        status:
+          type: string
+          enum: [parsed]
+    ManualReviewResult:
+      type: object
+      required: [operation, status]
+      additionalProperties: false
+      description: Однозначно найденные суффиксы могут присутствовать. Для неоднозначного или отсутствующего номера поле опускается.
+      properties:
+        operation:
+          type: string
+          enum: [block, unblock, unknown]
+        card_last4:
+          $ref: '#/components/schemas/LastFourDigits'
+        phone_last4:
+          $ref: '#/components/schemas/LastFourDigits'
+        status:
+          type: string
+          enum: [manual_review]
